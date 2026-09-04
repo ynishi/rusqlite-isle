@@ -19,6 +19,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.2.1] - 2026-09-04
+
+Maintenance release on the `rusqlite 0.31` / `libsqlite3-sys 0.28` track,
+for consumers that cannot move off that cluster (`links = "sqlite3"` allows
+only one `libsqlite3-sys` major version per build graph).
+
+### Added
+
+- The 0.5.0 concurrency API, backported unchanged: `IsleBuilder::wal` /
+  `AsyncIsleBuilder::wal`, `Isle::call_write` / `AsyncIsle::call_write`,
+  `Isle::call_retry` / `AsyncIsle::call_retry` with `RetryPolicy`, and
+  `IsleError::is_busy()`. The source is identical to 0.5.0 — only the
+  tracked `rusqlite` version differs. See the version matrix in the README.
+- `bundled` feature, **enabled by default**, forwarding to
+  `rusqlite/bundled`. Consumers linking the system SQLite can now opt out
+  with `default-features = false`; previously `bundled` was hard-wired and
+  there was no way to disable it.
+
 ## [0.5.0] - 2026-09-04
 
 ### Added

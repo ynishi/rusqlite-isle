@@ -90,6 +90,10 @@
 //! [`IslePool`] provides checkout/return semantics for a WAL-style
 //! one-writer / N-reader arrangement.
 //!
+//! SQLite itself is built from source through `rusqlite/bundled`, enabled
+//! by the default `bundled` feature; disable default features to link the
+//! system library instead.
+//!
 //! [rusqlite]: https://docs.rs/rusqlite
 
 #![warn(missing_docs)]

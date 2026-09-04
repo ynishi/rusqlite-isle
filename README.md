@@ -61,17 +61,47 @@ Using rusqlite from concurrent code hits three walls:
 
 ```toml
 [dependencies]
-rusqlite-isle = "0.1"
+# Pick the minor that matches your rusqlite cluster — see "Choosing a version".
+rusqlite-isle = "0.5"
 
 # For async support:
-# rusqlite-isle = { version = "0.1", features = ["tokio"] }
+# rusqlite-isle = { version = "0.5", features = ["tokio"] }
 
 # For the reader pool:
-# rusqlite-isle = { version = "0.1", features = ["pool"] }
+# rusqlite-isle = { version = "0.5", features = ["pool"] }
 
 # Both:
-# rusqlite-isle = { version = "0.1", features = ["tokio", "pool"] }
+# rusqlite-isle = { version = "0.5", features = ["tokio", "pool"] }
+
+# Link against the system SQLite instead of the bundled one:
+# rusqlite-isle = { version = "0.5", default-features = false }
 ```
+
+### Choosing a version
+
+`libsqlite3-sys` declares `links = "sqlite3"`, so a build graph can hold
+exactly one of its major versions. rusqlite-isle therefore tracks **one
+rusqlite cluster per minor version**: pick the track your other
+rusqlite-dependent crates already sit on.
+
+| rusqlite-isle | rusqlite | libsqlite3-sys |
+|---|---|---|
+| `0.5` | 0.37 | 0.35 |
+| `0.3` | 0.32 | 0.30 |
+| `0.2` | 0.31 | 0.28 |
+
+These three tracks carry the **same public API and the same feature set** —
+only the tracked rusqlite version differs, so moving between them is a
+one-line change in `Cargo.toml`. (`0.1` and `0.4` predate the concurrency
+API and are superseded by `0.5`.)
+
+### Feature flags
+
+| feature | default | effect |
+|---|---|---|
+| `bundled` | **on** | build and link SQLite from source (`rusqlite/bundled`). Turn it off with `default-features = false` to link the system library instead. |
+| `tokio` | off | `AsyncIsle` / `AsyncIsleDriver` / `AsyncTask` — the async API. |
+| `pool` | off | `IslePool` — the reader pool. |
 
 ### Sync API
 
