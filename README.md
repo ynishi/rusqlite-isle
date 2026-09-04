@@ -23,6 +23,9 @@ Using rusqlite from concurrent code hits three walls:
 - **Backpressure** — bounded channels; non-waiting submissions report `QueueFull`.
 - **Handle / Driver separation (async)** — `AsyncIsle` is a cheap `Clone` handle; `AsyncIsleDriver` owns the lifecycle (`shutdown().await` = drain + join, `shutdown_now()` = abort).
 - **Reader pool** (`pool` feature) — checkout/return semantics for a WAL-style 1-writer / N-reader arrangement.
+- **WAL preset** — `builder().wal(busy_timeout)` applies `journal_mode=WAL` + `synchronous=NORMAL` + busy timeout at open time.
+- **Write-lock discipline** — `call_write` wraps the closure in `BEGIN IMMEDIATE`, taking the write lock up front instead of hitting the timeout-bypassing deferred-upgrade `SQLITE_BUSY`.
+- **Busy retry** — `call_retry` + `RetryPolicy` retry with exponential backoff, only when `IsleError::is_busy()` (cross-connection contention); `SQLITE_LOCKED` and other errors return immediately.
 
 ## Architecture
 
@@ -185,6 +188,37 @@ drop(reader); // returned to the pool
 
 Routing writes to the writer and reads to the pool is the consumer's responsibility — the pool does not route.
 
+### Concurrent access (WAL / retry)
+
+```rust,ignore
+use rusqlite_isle::{Isle, RetryPolicy};
+use std::time::Duration;
+
+// WAL preset: journal_mode=WAL, synchronous=NORMAL, busy_timeout=5s.
+let isle = Isle::builder()
+    .wal(Duration::from_secs(5))
+    .spawn("app.db", |conn| {
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS t (x INTEGER)")
+    })?;
+
+// Writes take the lock up front (BEGIN IMMEDIATE); commits on Ok,
+// rolls back on Err.
+isle.call_write(|tx| {
+    tx.execute("INSERT INTO t (x) VALUES (1)", [])?;
+    Ok(())
+})?;
+
+// Retry SQLITE_BUSY with exponential backoff (other errors return
+// immediately).
+isle.call_retry(RetryPolicy::default(), |conn| {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute("INSERT INTO t (x) VALUES (2)", [])?;
+    tx.commit()
+})?;
+```
+
+True parallel writes (`BEGIN CONCURRENT`) require an experimental SQLite branch and are out of scope — SQLite serializes writers, and the isle's single-writer thread matches that model directly.
+
 ## API
 
 ### Sync (`Isle`)
@@ -193,9 +227,11 @@ Routing writes to the writer and reads to the pool is the consumer's responsibil
 |---|---|
 | `Isle::spawn(path, init)` | Open a database file on a dedicated thread |
 | `Isle::open_in_memory(init)` | Open an in-memory database |
-| `Isle::builder()` | Channel capacity / thread name / busy_timeout / open flags |
+| `Isle::builder()` | Channel capacity / thread name / busy_timeout / open flags / WAL preset (`wal`) |
 | `isle.call(f)` | Run a closure (blocking, waits for capacity) |
 | `isle.call_timeout(dur, f)` | Per-call deadline → `Timeout` |
+| `isle.call_write(f)` | Closure inside a `BEGIN IMMEDIATE` transaction |
+| `isle.call_retry(policy, f)` | Retry on `SQLITE_BUSY` with exponential backoff |
 | `isle.try_call(f)` | Non-waiting submit → `Task<T>` (or `QueueFull`) |
 | `isle.spawn_call(f)` | Cancellable `Task<T>` |
 | `task.wait()` / `task.cancel()` / `task.cancel_token()` | Collect / cancel / share the token |
@@ -207,9 +243,11 @@ Routing writes to the writer and reads to the pool is the consumer's responsibil
 |---|---|
 | `AsyncIsle::spawn(path, init)` | Returns `(AsyncIsle, AsyncIsleDriver)` |
 | `AsyncIsle::open_in_memory(init)` | In-memory variant |
-| `AsyncIsle::builder()` | Channel capacity / thread name / busy_timeout / open flags |
+| `AsyncIsle::builder()` | Channel capacity / thread name / busy_timeout / open flags / WAL preset (`wal`) |
 | `isle.call(f)` | Run a closure (awaits queue capacity) |
 | `isle.call_timeout(dur, f)` | Per-call deadline → `Timeout` |
+| `isle.call_write(f)` | Closure inside a `BEGIN IMMEDIATE` transaction |
+| `isle.call_retry(policy, f)` | Retry on `SQLITE_BUSY` (`tokio::time::sleep` backoff) |
 | `isle.spawn_call(f)` | Cancellable `AsyncTask<T>` (a `Future`) |
 | `isle.try_call(f)` | Non-waiting submit (or `QueueFull`) |
 | `task.cancel()` / `task.cancel_token()` | Explicit cancel / share the token |
@@ -232,7 +270,7 @@ Routing writes to the writer and reads to the pool is the consumer's responsibil
 
 | Variant | Meaning |
 |---|---|
-| `Sqlite(rusqlite::Error)` | SQL error, including `SQLITE_BUSY` |
+| `Sqlite(rusqlite::Error)` | SQL error, including `SQLITE_BUSY` (test with `err.is_busy()`) |
 | `Cancelled` | Token fired / task dropped |
 | `Timeout` | Per-call deadline elapsed |
 | `Closed` | Isle shut down / thread gone |

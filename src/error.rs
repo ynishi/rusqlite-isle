@@ -61,6 +61,26 @@ pub enum IsleError {
 }
 
 impl IsleError {
+    /// Whether this error is `SQLITE_BUSY` — lock contention with a
+    /// **different** connection (typically another process, or another
+    /// isle on the same database file).
+    ///
+    /// `SQLITE_BUSY` is the one SQLite error where retrying makes
+    /// sense: it clears once the competing connection releases its
+    /// lock.  Its sibling `SQLITE_LOCKED` (a conflict within the *same*
+    /// connection) is a structural problem that no retry can fix, so it
+    /// deliberately returns `false` here.
+    ///
+    /// Used by [`Isle::call_retry`](crate::Isle::call_retry) to decide
+    /// whether another attempt is worthwhile.
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+                if f.code == rusqlite::ErrorCode::DatabaseBusy
+        )
+    }
+
     /// Whether the underlying rusqlite error is `SQLITE_INTERRUPT`.
     pub(crate) fn is_interrupt(e: &rusqlite::Error) -> bool {
         matches!(

@@ -108,6 +108,19 @@ fn normalize_error(e: rusqlite::Error, token: &CancelToken, abort: &AtomicBool) 
     IsleError::Sqlite(e)
 }
 
+/// Apply the WAL preset pragmas (`journal_mode=WAL`,
+/// `synchronous=NORMAL`) on the freshly opened connection.
+///
+/// `PRAGMA journal_mode=WAL` reports the resulting mode as a result
+/// row, so it must go through a query.  In-memory databases cannot use
+/// WAL (it requires a file) and stay in `memory` mode; that is accepted
+/// as-is rather than reported as an error.
+pub(crate) fn apply_wal_preset(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(())
+}
+
 /// Extract a readable message from a panic payload.
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {

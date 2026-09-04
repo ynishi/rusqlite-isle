@@ -1,6 +1,6 @@
 //! Integration tests for the synchronous `Isle` API.
 
-use rusqlite_isle::{Isle, IsleError};
+use rusqlite_isle::{Isle, IsleError, RetryPolicy};
 use std::time::Duration;
 
 /// A query that runs for a very long time (bounded, so a broken
@@ -283,4 +283,169 @@ fn shutdown_drains_queued_jobs_then_closes() {
     );
     let after_try = isle.try_call(|_conn| Ok(()));
     assert!(matches!(after_try, Err(IsleError::Closed)));
+}
+
+/// Create a per-test temp dir and return `(dir, db_path)`.
+fn temp_db(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("rusqlite-isle-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("test.db");
+    (dir, path)
+}
+
+#[test]
+fn is_busy_detects_cross_connection_contention() {
+    let (dir, path) = temp_db("is-busy");
+
+    let isle = Isle::spawn(&path, |conn| {
+        conn.execute_batch("CREATE TABLE t (x INTEGER)")
+    })
+    .unwrap();
+
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    let err = isle
+        .call(|conn| conn.execute("INSERT INTO t (x) VALUES (1)", []))
+        .unwrap_err();
+    assert!(err.is_busy(), "expected is_busy() for SQLITE_BUSY, got {err:?}");
+
+    // Non-busy errors report false.
+    let other = isle
+        .call(|conn| conn.execute("SELECT * FROM missing", []))
+        .unwrap_err();
+    assert!(!other.is_busy(), "non-busy error must not be is_busy()");
+
+    blocker.execute_batch("ROLLBACK").unwrap();
+    drop(blocker);
+    isle.shutdown().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn call_retry_succeeds_once_blocker_releases() {
+    let (dir, path) = temp_db("retry-ok");
+
+    let isle = Isle::spawn(&path, |conn| {
+        conn.execute_batch("CREATE TABLE t (x INTEGER)")
+    })
+    .unwrap();
+
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        blocker.execute_batch("ROLLBACK").unwrap();
+    });
+
+    let policy = RetryPolicy::default()
+        .max_retries(20)
+        .initial_backoff(Duration::from_millis(30))
+        .max_backoff(Duration::from_millis(100));
+    let n: usize = isle
+        .call_retry(policy, |conn| {
+            conn.execute("INSERT INTO t (x) VALUES (1)", [])
+        })
+        .unwrap();
+    assert_eq!(n, 1);
+
+    release.join().unwrap();
+    isle.shutdown().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn call_retry_gives_up_after_max_retries() {
+    let (dir, path) = temp_db("retry-give-up");
+
+    let isle = Isle::spawn(&path, |conn| {
+        conn.execute_batch("CREATE TABLE t (x INTEGER)")
+    })
+    .unwrap();
+
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    let policy = RetryPolicy::default()
+        .max_retries(2)
+        .initial_backoff(Duration::from_millis(5))
+        .max_backoff(Duration::from_millis(10));
+    let err = isle
+        .call_retry(policy, |conn| {
+            conn.execute("INSERT INTO t (x) VALUES (1)", [])
+        })
+        .unwrap_err();
+    assert!(err.is_busy(), "expected SQLITE_BUSY after retries, got {err:?}");
+
+    blocker.execute_batch("ROLLBACK").unwrap();
+    drop(blocker);
+    isle.shutdown().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn call_write_commits_on_ok_and_rolls_back_on_err() {
+    let isle = open_test_isle();
+
+    isle.call_write(|tx| {
+        tx.execute("INSERT INTO t (x) VALUES (1)", [])?;
+        tx.execute("INSERT INTO t (x) VALUES (2)", [])?;
+        Ok(())
+    })
+    .unwrap();
+
+    // A failing closure rolls the whole transaction back.
+    let err: Result<(), IsleError> = isle.call_write(|tx| {
+        tx.execute("INSERT INTO t (x) VALUES (3)", [])?;
+        tx.execute("SELECT * FROM missing", [])?;
+        Ok(())
+    });
+    assert!(err.is_err());
+
+    let n: i64 = isle
+        .call(|conn| conn.query_row("SELECT count(*) FROM t", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(n, 2, "rolled-back insert must not be visible");
+
+    isle.shutdown().unwrap();
+}
+
+#[test]
+fn wal_preset_applies_pragmas() {
+    let (dir, path) = temp_db("wal-preset");
+
+    let isle = Isle::builder()
+        .wal(Duration::from_millis(200))
+        .spawn(&path, |conn| {
+            conn.execute_batch("CREATE TABLE t (x INTEGER)")
+        })
+        .unwrap();
+
+    let (mode, sync): (String, i64) = isle
+        .call(|conn| {
+            let mode = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+            let sync = conn.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+            Ok((mode, sync))
+        })
+        .unwrap();
+    assert_eq!(mode, "wal");
+    assert_eq!(sync, 1, "synchronous must be NORMAL (1)");
+
+    isle.shutdown().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wal_preset_in_memory_stays_usable() {
+    // In-memory databases cannot switch to WAL; the preset must not fail.
+    let isle = Isle::builder()
+        .wal(Duration::from_millis(100))
+        .open_in_memory(|conn| conn.execute_batch("CREATE TABLE t (x INTEGER)"))
+        .unwrap();
+
+    let n: usize = isle
+        .call(|conn| conn.execute("INSERT INTO t (x) VALUES (1)", []))
+        .unwrap();
+    assert_eq!(n, 1);
+    isle.shutdown().unwrap();
 }

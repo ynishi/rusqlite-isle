@@ -2,7 +2,7 @@
 
 #![cfg(feature = "tokio")]
 
-use rusqlite_isle::{AsyncIsle, AsyncIsleDriver, IsleError};
+use rusqlite_isle::{AsyncIsle, AsyncIsleDriver, IsleError, RetryPolicy};
 use std::time::Duration;
 
 /// A query that runs for a very long time (bounded, so a broken
@@ -279,4 +279,93 @@ async fn late_cancel_does_not_interrupt_next_job() {
     }
 
     driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn async_call_write_commits_and_rolls_back() {
+    let (isle, driver) = open_test_isle().await;
+
+    isle.call_write(|tx| {
+        tx.execute("INSERT INTO t (x) VALUES (1)", [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let err: Result<(), IsleError> = isle
+        .call_write(|tx| {
+            tx.execute("INSERT INTO t (x) VALUES (2)", [])?;
+            tx.execute("SELECT * FROM missing", [])?;
+            Ok(())
+        })
+        .await;
+    assert!(err.is_err());
+
+    let n: i64 = isle
+        .call(|conn| conn.query_row("SELECT count(*) FROM t", [], |r| r.get(0)))
+        .await
+        .unwrap();
+    assert_eq!(n, 1, "rolled-back insert must not be visible");
+
+    driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn async_call_retry_succeeds_once_blocker_releases() {
+    let dir = std::env::temp_dir().join(format!("rusqlite-isle-async-retry-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("retry.db");
+
+    let (isle, driver) = AsyncIsle::spawn(&path, |conn| {
+        conn.execute_batch("CREATE TABLE t (x INTEGER)")
+    })
+    .await
+    .unwrap();
+
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        blocker.execute_batch("ROLLBACK").unwrap();
+    });
+
+    let policy = RetryPolicy::default()
+        .max_retries(20)
+        .initial_backoff(Duration::from_millis(30))
+        .max_backoff(Duration::from_millis(100));
+    let n: usize = isle
+        .call_retry(policy, |conn| {
+            conn.execute("INSERT INTO t (x) VALUES (1)", [])
+        })
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+
+    release.join().unwrap();
+    driver.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn async_wal_preset_applies_pragmas() {
+    let dir = std::env::temp_dir().join(format!("rusqlite-isle-async-wal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wal.db");
+
+    let (isle, driver) = AsyncIsle::builder()
+        .wal(Duration::from_millis(200))
+        .spawn(&path, |conn| {
+            conn.execute_batch("CREATE TABLE t (x INTEGER)")
+        })
+        .await
+        .unwrap();
+
+    let mode: String = isle
+        .call(|conn| conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)))
+        .await
+        .unwrap();
+    assert_eq!(mode, "wal");
+
+    driver.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,6 +1,7 @@
 //! `Isle` — the synchronous public handle for the SQLite thread.
 
 use crate::error::IsleError;
+use crate::retry::RetryPolicy;
 use crate::task::Task;
 use crate::thread::{self, Request};
 use crate::token::CancelToken;
@@ -70,6 +71,7 @@ pub struct IsleBuilder {
     thread_name: String,
     busy_timeout: Option<Duration>,
     open_flags: Option<rusqlite::OpenFlags>,
+    wal: bool,
 }
 
 impl Default for IsleBuilder {
@@ -79,6 +81,7 @@ impl Default for IsleBuilder {
             thread_name: "rusqlite-isle".into(),
             busy_timeout: None,
             open_flags: None,
+            wal: false,
         }
     }
 }
@@ -120,6 +123,27 @@ impl IsleBuilder {
     /// [`open_in_memory`](Self::open_in_memory).
     pub fn open_flags(mut self, flags: rusqlite::OpenFlags) -> Self {
         self.open_flags = Some(flags);
+        self
+    }
+
+    /// Enable the WAL preset: `journal_mode=WAL`, `synchronous=NORMAL`,
+    /// and `sqlite3_busy_timeout` set to `busy_timeout`.
+    ///
+    /// This is the recommended baseline for concurrent access to a
+    /// database file (multiple isles, or other processes).  The pragmas
+    /// are applied on the SQLite thread after opening, **before** the
+    /// `init` closure runs.
+    ///
+    /// Write transactions should still start as `BEGIN IMMEDIATE` (see
+    /// [`Isle::call_write`]): a deferred transaction that upgrades to a
+    /// write mid-way can fail with `SQLITE_BUSY` immediately, without
+    /// consulting the busy timeout.
+    ///
+    /// In-memory databases cannot use WAL and silently stay in `memory`
+    /// journal mode; the other settings still apply.
+    pub fn wal(mut self, busy_timeout: Duration) -> Self {
+        self.wal = true;
+        self.busy_timeout = Some(busy_timeout);
         self
     }
 
@@ -188,6 +212,7 @@ impl Isle {
 
         let busy_timeout = builder.busy_timeout;
         let open_flags = builder.open_flags;
+        let wal = builder.wal;
 
         let join = std::thread::Builder::new()
             .name(builder.thread_name)
@@ -209,6 +234,13 @@ impl Isle {
 
                 let setup = busy_timeout
                     .map_or(Ok(()), |t| conn.busy_timeout(t))
+                    .and_then(|()| {
+                        if wal {
+                            thread::apply_wal_preset(&conn)
+                        } else {
+                            Ok(())
+                        }
+                    })
                     .and_then(|()| init(&mut conn));
                 if let Err(e) = setup {
                     let _ = init_tx.send(Err(IsleError::Sqlite(e)));
@@ -277,6 +309,93 @@ impl Isle {
                 task.wait()
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(IsleError::Closed),
+        }
+    }
+
+    /// Run a closure inside a `BEGIN IMMEDIATE` transaction (blocking).
+    ///
+    /// The transaction takes the write lock **up front**, which is the
+    /// safe way to write under WAL: a deferred transaction that
+    /// upgrades to a write mid-way can fail with `SQLITE_BUSY`
+    /// immediately, without consulting the busy timeout.
+    ///
+    /// The transaction commits when the closure returns `Ok` and rolls
+    /// back when it returns `Err` (or panics).  [`rusqlite::Transaction`]
+    /// derefs to [`Connection`], so the closure body reads like a plain
+    /// `call`.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use rusqlite_isle::Isle;
+    /// # let isle = Isle::open_in_memory(|conn| {
+    /// #     conn.execute_batch("CREATE TABLE t (x INTEGER)")
+    /// # }).unwrap();
+    /// isle.call_write(|tx| {
+    ///     tx.execute("INSERT INTO t (x) VALUES (1)", [])?;
+    ///     tx.execute("INSERT INTO t (x) VALUES (2)", [])?;
+    ///     Ok(())
+    /// }).unwrap();
+    /// # isle.shutdown().unwrap();
+    /// ```
+    pub fn call_write<T, F>(&self, f: F) -> Result<T, IsleError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, rusqlite::Error> + Send + 'static,
+    {
+        self.call(move |conn| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let value = f(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        })
+    }
+
+    /// Run a closure, retrying on `SQLITE_BUSY` with exponential
+    /// backoff (blocking; the backoff sleeps on the caller's thread).
+    ///
+    /// Each attempt is a fresh job submission, so other queued jobs are
+    /// not blocked between attempts.  Only errors where
+    /// [`IsleError::is_busy`] is `true` are retried; everything else
+    /// (including `SQLITE_LOCKED`) returns immediately.
+    ///
+    /// The closure is `Fn` (not `FnOnce`) because it may run several
+    /// times.  For write transactions, pair the retry with
+    /// `BEGIN IMMEDIATE` so contention surfaces as a retryable
+    /// `SQLITE_BUSY` at the start of the transaction rather than a
+    /// non-timeout-respecting upgrade failure in the middle:
+    ///
+    /// ```rust
+    /// # use rusqlite_isle::{Isle, RetryPolicy};
+    /// # use rusqlite::TransactionBehavior;
+    /// # let isle = Isle::open_in_memory(|conn| {
+    /// #     conn.execute_batch("CREATE TABLE t (x INTEGER)")
+    /// # }).unwrap();
+    /// isle.call_retry(RetryPolicy::default(), |conn| {
+    ///     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ///     tx.execute("INSERT INTO t (x) VALUES (1)", [])?;
+    ///     tx.commit()
+    /// }).unwrap();
+    /// # isle.shutdown().unwrap();
+    /// ```
+    pub fn call_retry<T, F>(&self, policy: RetryPolicy, f: F) -> Result<T, IsleError>
+    where
+        T: Send + 'static,
+        F: Fn(&mut Connection) -> Result<T, rusqlite::Error> + Send + Sync + 'static,
+    {
+        let f = Arc::new(f);
+        let mut backoff = policy.initial_backoff;
+        let mut retries = 0;
+        loop {
+            let attempt = Arc::clone(&f);
+            match self.call(move |conn| attempt(conn)) {
+                Err(e) if e.is_busy() && retries < policy.max_retries => {
+                    retries += 1;
+                    std::thread::sleep(backoff);
+                    backoff = policy.next_backoff(backoff);
+                }
+                other => return other,
+            }
         }
     }
 

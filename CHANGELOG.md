@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Concurrency support for multi-connection access to one database file
+  (Retry / WAL / write-lock discipline):
+  - `IsleBuilder::wal(busy_timeout)` / `AsyncIsleBuilder::wal` — WAL
+    preset applied at open time (`journal_mode=WAL`,
+    `synchronous=NORMAL`, `sqlite3_busy_timeout`), before `init` runs.
+    In-memory databases stay in `memory` journal mode (SQLite
+    limitation), other settings still apply.
+  - `Isle::call_write` / `AsyncIsle::call_write` — run a closure inside
+    a `BEGIN IMMEDIATE` transaction that takes the write lock up front,
+    avoiding the deferred-upgrade path that returns `SQLITE_BUSY`
+    without consulting the busy timeout. Commits on `Ok`, rolls back on
+    `Err`.
+  - `Isle::call_retry` / `AsyncIsle::call_retry` with `RetryPolicy` —
+    exponential-backoff retry (default 3 retries, 50 ms doubling up to
+    1 s) applied only when `IsleError::is_busy()`; every other error
+    returns immediately. The async variant sleeps via
+    `tokio::time::sleep` and never blocks the executor.
+  - `IsleError::is_busy()` — distinguishes retryable `SQLITE_BUSY`
+    (cross-connection contention) from non-retryable errors such as
+    `SQLITE_LOCKED`.
+- True parallel writes (`BEGIN CONCURRENT`) remain out of scope: they
+  require an experimental SQLite branch; SQLite serializes writers, and
+  the isle's single-writer thread matches that model directly.
+
 ## [0.4.0] - 2026-07-05
 
 ### Changed

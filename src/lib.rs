@@ -66,6 +66,24 @@
 //! isle.shutdown().unwrap();
 //! ```
 //!
+//! # Concurrent access (WAL / retry)
+//!
+//! For multiple isles (or processes) on one database file:
+//!
+//! - [`IsleBuilder::wal`] applies the WAL preset (`journal_mode=WAL`,
+//!   `synchronous=NORMAL`, busy timeout) at open time.
+//! - [`Isle::call_write`] runs the closure inside a `BEGIN IMMEDIATE`
+//!   transaction, taking the write lock up front — a deferred
+//!   transaction that upgrades mid-way fails with `SQLITE_BUSY` without
+//!   consulting the busy timeout.
+//! - [`Isle::call_retry`] retries with exponential backoff
+//!   ([`RetryPolicy`]) when [`IsleError::is_busy`] — the one error class
+//!   where a retry can succeed.
+//!
+//! True parallel writes (`BEGIN CONCURRENT`) require an experimental
+//! SQLite branch and are out of scope; SQLite serializes writers, and
+//! the isle's single-writer thread matches that model directly.
+//!
 //! With the `tokio` feature, [`AsyncIsle`] provides the same API for async
 //! callers, plus [`AsyncTask`] futures whose **drop cancels** the underlying
 //! job (opt out with [`AsyncTask::detach`]).  With the `pool` feature,
@@ -80,6 +98,7 @@ mod error;
 mod handle;
 #[cfg(feature = "pool")]
 mod pool;
+mod retry;
 mod task;
 mod thread;
 mod token;
@@ -91,6 +110,7 @@ mod async_task;
 
 pub use error::IsleError;
 pub use handle::{Isle, IsleBuilder};
+pub use retry::RetryPolicy;
 pub use task::Task;
 pub use token::CancelToken;
 

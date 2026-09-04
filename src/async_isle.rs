@@ -35,6 +35,7 @@
 
 use crate::async_task::AsyncTask;
 use crate::error::IsleError;
+use crate::retry::RetryPolicy;
 use crate::thread::{self, Request};
 use crate::token::CancelToken;
 use rusqlite::Connection;
@@ -117,6 +118,7 @@ pub struct AsyncIsleBuilder {
     thread_name: String,
     busy_timeout: Option<Duration>,
     open_flags: Option<rusqlite::OpenFlags>,
+    wal: bool,
 }
 
 impl Default for AsyncIsleBuilder {
@@ -126,6 +128,7 @@ impl Default for AsyncIsleBuilder {
             thread_name: "rusqlite-isle-async".into(),
             busy_timeout: None,
             open_flags: None,
+            wal: false,
         }
     }
 }
@@ -168,6 +171,19 @@ impl AsyncIsleBuilder {
     /// [`open_in_memory`](Self::open_in_memory).
     pub fn open_flags(mut self, flags: rusqlite::OpenFlags) -> Self {
         self.open_flags = Some(flags);
+        self
+    }
+
+    /// Enable the WAL preset: `journal_mode=WAL`, `synchronous=NORMAL`,
+    /// and `sqlite3_busy_timeout` set to `busy_timeout`.
+    ///
+    /// See [`IsleBuilder::wal`](crate::IsleBuilder::wal) for the full
+    /// semantics (applied before `init`; write transactions should
+    /// still use [`AsyncIsle::call_write`]; in-memory databases stay in
+    /// `memory` journal mode).
+    pub fn wal(mut self, busy_timeout: Duration) -> Self {
+        self.wal = true;
+        self.busy_timeout = Some(busy_timeout);
         self
     }
 
@@ -255,6 +271,7 @@ impl AsyncIsle {
 
         let busy_timeout = builder.busy_timeout;
         let open_flags = builder.open_flags;
+        let wal = builder.wal;
 
         let join = std::thread::Builder::new()
             .name(builder.thread_name)
@@ -277,6 +294,13 @@ impl AsyncIsle {
 
                 let setup = busy_timeout
                     .map_or(Ok(()), |t| conn.busy_timeout(t))
+                    .and_then(|()| {
+                        if wal {
+                            thread::apply_wal_preset(&conn)
+                        } else {
+                            Ok(())
+                        }
+                    })
                     .and_then(|()| init(&mut conn));
                 if let Err(e) = setup {
                     let _ = init_tx.send(Err(IsleError::Sqlite(e)));
@@ -365,6 +389,61 @@ impl AsyncIsle {
                 // The job observes the interrupt (or the queued-stage
                 // check) and still delivers a normalized result.
                 task.await
+            }
+        }
+    }
+
+    /// Run a closure inside a `BEGIN IMMEDIATE` transaction.
+    ///
+    /// The transaction takes the write lock **up front**, which is the
+    /// safe way to write under WAL: a deferred transaction that
+    /// upgrades to a write mid-way can fail with `SQLITE_BUSY`
+    /// immediately, without consulting the busy timeout.
+    ///
+    /// The transaction commits when the closure returns `Ok` and rolls
+    /// back when it returns `Err` (or panics).  See
+    /// [`Isle::call_write`](crate::Isle::call_write) for an example.
+    pub async fn call_write<T, F>(&self, f: F) -> Result<T, IsleError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, rusqlite::Error> + Send + 'static,
+    {
+        self.call(move |conn| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let value = f(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        })
+        .await
+    }
+
+    /// Run a closure, retrying on `SQLITE_BUSY` with exponential
+    /// backoff (`tokio::time::sleep` between attempts — the executor is
+    /// never blocked).
+    ///
+    /// Each attempt is a fresh job submission, so other queued jobs are
+    /// not blocked between attempts.  Only errors where
+    /// [`IsleError::is_busy`] is `true` are retried; everything else
+    /// (including `SQLITE_LOCKED`) returns immediately.  See
+    /// [`Isle::call_retry`](crate::Isle::call_retry) for the
+    /// `BEGIN IMMEDIATE` pairing recommended for write transactions.
+    pub async fn call_retry<T, F>(&self, policy: RetryPolicy, f: F) -> Result<T, IsleError>
+    where
+        T: Send + 'static,
+        F: Fn(&mut Connection) -> Result<T, rusqlite::Error> + Send + Sync + 'static,
+    {
+        let f = Arc::new(f);
+        let mut backoff = policy.initial_backoff;
+        let mut retries = 0;
+        loop {
+            let attempt = Arc::clone(&f);
+            match self.call(move |conn| attempt(conn)).await {
+                Err(e) if e.is_busy() && retries < policy.max_retries => {
+                    retries += 1;
+                    tokio::time::sleep(backoff).await;
+                    backoff = policy.next_backoff(backoff);
+                }
+                other => return other,
             }
         }
     }
