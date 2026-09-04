@@ -265,8 +265,7 @@ async fn late_cancel_does_not_interrupt_next_job() {
     let (isle, driver) = open_test_isle().await;
 
     for i in 0..30 {
-        let task =
-            isle.spawn_call(move |conn| conn.execute("INSERT INTO t (x) VALUES (?1)", [i]));
+        let task = isle.spawn_call(move |conn| conn.execute("INSERT INTO t (x) VALUES (?1)", [i]));
         let token = task.cancel_token().clone();
         assert_eq!(task.await.unwrap(), 1);
         // Fire the token AFTER completion: must not affect the next job.
@@ -312,7 +311,8 @@ async fn async_call_write_commits_and_rolls_back() {
 
 #[tokio::test]
 async fn async_call_retry_succeeds_once_blocker_releases() {
-    let dir = std::env::temp_dir().join(format!("rusqlite-isle-async-retry-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("rusqlite-isle-async-retry-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("retry.db");
 

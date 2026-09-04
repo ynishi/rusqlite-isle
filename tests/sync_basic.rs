@@ -138,8 +138,7 @@ fn cancel_queued_job() {
 fn call_timeout_returns_timeout() {
     let isle = open_test_isle();
 
-    let result: Result<i64, IsleError> =
-        isle.call_timeout(Duration::from_millis(100), long_query);
+    let result: Result<i64, IsleError> = isle.call_timeout(Duration::from_millis(100), long_query);
     assert!(
         matches!(result, Err(IsleError::Timeout)),
         "expected Timeout, got {result:?}"
@@ -308,7 +307,10 @@ fn is_busy_detects_cross_connection_contention() {
     let err = isle
         .call(|conn| conn.execute("INSERT INTO t (x) VALUES (1)", []))
         .unwrap_err();
-    assert!(err.is_busy(), "expected is_busy() for SQLITE_BUSY, got {err:?}");
+    assert!(
+        err.is_busy(),
+        "expected is_busy() for SQLITE_BUSY, got {err:?}"
+    );
 
     // Non-busy errors report false.
     let other = isle
@@ -375,7 +377,10 @@ fn call_retry_gives_up_after_max_retries() {
             conn.execute("INSERT INTO t (x) VALUES (1)", [])
         })
         .unwrap_err();
-    assert!(err.is_busy(), "expected SQLITE_BUSY after retries, got {err:?}");
+    assert!(
+        err.is_busy(),
+        "expected SQLITE_BUSY after retries, got {err:?}"
+    );
 
     blocker.execute_batch("ROLLBACK").unwrap();
     drop(blocker);

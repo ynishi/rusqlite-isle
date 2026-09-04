@@ -204,10 +204,7 @@ impl AsyncIsleBuilder {
     /// Open an in-memory database with these settings.
     ///
     /// See [`AsyncIsle::open_in_memory`] for details.
-    pub async fn open_in_memory<F>(
-        self,
-        init: F,
-    ) -> Result<(AsyncIsle, AsyncIsleDriver), IsleError>
+    pub async fn open_in_memory<F>(self, init: F) -> Result<(AsyncIsle, AsyncIsleDriver), IsleError>
     where
         F: FnOnce(&mut Connection) -> Result<(), rusqlite::Error> + Send + 'static,
     {

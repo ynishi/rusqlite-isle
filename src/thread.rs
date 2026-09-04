@@ -56,12 +56,7 @@ pub(crate) enum Request {
 /// 5. error normalization: `SQLITE_INTERRUPT` is mapped back to
 ///    `Cancelled` / `Timeout` from the token state, or to `Closed` when
 ///    the isle is aborting (`shutdown_now`); panics become `Panicked`.
-pub(crate) fn make_job<T, F, R>(
-    f: F,
-    token: CancelToken,
-    abort: Arc<AtomicBool>,
-    respond: R,
-) -> Job
+pub(crate) fn make_job<T, F, R>(f: F, token: CancelToken, abort: Arc<AtomicBool>, respond: R) -> Job
 where
     T: Send + 'static,
     F: FnOnce(&mut Connection) -> Result<T, rusqlite::Error> + Send + 'static,
