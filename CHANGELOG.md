@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+
+## [0.5.0] - 2026-09-04
+
+### Added
+
 - Concurrency support for multi-connection access to one database file
   (Retry / WAL / write-lock discipline):
   - `IsleBuilder::wal(busy_timeout)` / `AsyncIsleBuilder::wal` — WAL
