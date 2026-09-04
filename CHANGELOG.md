@@ -19,6 +19,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.5.1] - 2026-09-04
+
+Current track: `rusqlite 0.37` / `libsqlite3-sys 0.35`.
+
+### Added
+
+- `bundled` feature, **enabled by default**, forwarding to
+  `rusqlite/bundled`. Consumers linking the system SQLite can now opt out
+  with `default-features = false`; in 0.5.0 and earlier `bundled` was
+  hard-wired into the `rusqlite` dependency with no way to disable it.
+
+### Changed
+
+- README documents the track selection matrix (0.5 / 0.3 / 0.2 against
+  their rusqlite and libsqlite3-sys clusters) and the feature flags.
+  0.2.1 and 0.3.1 carry the same source as this release.
+
 ## [0.3.1] - 2026-09-04
 
 Maintenance release on the `rusqlite 0.32` / `libsqlite3-sys 0.30` track.
