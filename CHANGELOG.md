@@ -19,6 +19,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.6.0] - 2026-09-10
+
+New track: `rusqlite 0.40` / `libsqlite3-sys 0.38` / SQLite 3.53.2. The
+public API and the feature set are unchanged from 0.5.1 — only the tracked
+`rusqlite` version differs, and no source file moved.
+
+### Security
+
+- **The bundled SQLite is no longer one affected by the WAL-reset
+  corruption bug.** Two connections on one WAL-mode database, in separate
+  threads or processes, writing or checkpointing at the same instant can
+  corrupt the file. That is precisely the arrangement `IslePool` and the
+  `wal` preset exist to serve, so this crate's own use case sits inside the
+  trigger. The bug is present in every SQLite from 3.7.0 (2010) through
+  3.51.2 and fixed in 3.51.3; the 0.5 track bundles 3.50.2 and every track
+  below it is older still. Consumers on `0.5`, `0.3` or `0.2` who cannot
+  move should link a system SQLite of 3.51.3 or newer with
+  `default-features = false`.
+
+### Changed
+
+- `rusqlite` dependency from `0.37` to `0.40`. The same stable API subset
+  is used as on every other track, so nothing in `src/` changed.
+
 ## [0.5.1] - 2026-09-04
 
 Current track: `rusqlite 0.37` / `libsqlite3-sys 0.35`.

@@ -84,16 +84,25 @@ exactly one of its major versions. rusqlite-isle therefore tracks **one
 rusqlite cluster per minor version**: pick the track your other
 rusqlite-dependent crates already sit on.
 
-| rusqlite-isle | rusqlite | libsqlite3-sys |
-|---|---|---|
-| `0.5` | 0.37 | 0.35 |
-| `0.3` | 0.32 | 0.30 |
-| `0.2` | 0.31 | 0.28 |
+| rusqlite-isle | rusqlite | libsqlite3-sys | bundled SQLite |
+|---|---|---|---|
+| `0.6` | 0.40 | 0.38 | 3.53.2 |
+| `0.5` | 0.37 | 0.35 | 3.50.2 |
+| `0.3` | 0.32 | 0.30 | 3.46.0 |
+| `0.2` | 0.31 | 0.28 | 3.45.1 |
 
-These three tracks carry the **same public API and the same feature set** —
+These four tracks carry the **same public API and the same feature set** —
 only the tracked rusqlite version differs, so moving between them is a
 one-line change in `Cargo.toml`. (`0.1` and `0.4` predate the concurrency
 API and are superseded by `0.5`.)
+
+**Take `0.6` unless something else in your graph pins you lower.** The
+WAL-reset bug corrupts a database when two connections on one WAL file
+write or checkpoint at the same instant, which is the arrangement `IslePool`
+and the `wal` preset exist for. It is present in every SQLite from 3.7.0 to
+3.51.2 and fixed in 3.51.3, so every track below `0.6` bundles an affected
+one. Turning `bundled` off moves the question to whichever SQLite your
+system links, and the answer there is the same: 3.51.3 or newer.
 
 ### Feature flags
 
