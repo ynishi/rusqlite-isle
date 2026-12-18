@@ -1,8 +1,8 @@
 [package]
 name = "rusqlite-isle"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.89"
 description = "Thread-isolated SQLite with cancellation, async bridge, and connection pool for rusqlite"
 license = "MIT OR Apache-2.0"
 authors = ["Yutaka Nishimura"]
@@ -19,7 +19,7 @@ pool = []
 tokio = ["dep:tokio"]
 
 [dependencies]
-rusqlite = "0.40"
+rusqlite = "0.43"
 thiserror = "2"
 tokio = { version = "1", features = ["sync", "rt", "time", "macros"], optional = true }
 

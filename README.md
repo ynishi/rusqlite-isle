@@ -62,19 +62,19 @@ Using rusqlite from concurrent code hits three walls:
 ```toml
 [dependencies]
 # Pick the minor that matches your rusqlite cluster — see "Choosing a version".
-rusqlite-isle = "0.5"
+rusqlite-isle = "0.7"
 
 # For async support:
-# rusqlite-isle = { version = "0.5", features = ["tokio"] }
+# rusqlite-isle = { version = "0.7", features = ["tokio"] }
 
 # For the reader pool:
-# rusqlite-isle = { version = "0.5", features = ["pool"] }
+# rusqlite-isle = { version = "0.7", features = ["pool"] }
 
 # Both:
-# rusqlite-isle = { version = "0.5", features = ["tokio", "pool"] }
+# rusqlite-isle = { version = "0.7", features = ["tokio", "pool"] }
 
 # Link against the system SQLite instead of the bundled one:
-# rusqlite-isle = { version = "0.5", default-features = false }
+# rusqlite-isle = { version = "0.7", default-features = false }
 ```
 
 ### Choosing a version
@@ -86,23 +86,32 @@ rusqlite-dependent crates already sit on.
 
 | rusqlite-isle | rusqlite | libsqlite3-sys | bundled SQLite |
 |---|---|---|---|
+| `0.7` | 0.43 | 0.40 | 3.54.1 |
 | `0.6` | 0.40 | 0.38 | 3.53.2 |
 | `0.5` | 0.37 | 0.35 | 3.50.2 |
 | `0.3` | 0.32 | 0.30 | 3.46.0 |
 | `0.2` | 0.31 | 0.28 | 3.45.1 |
 
-These four tracks carry the **same public API and the same feature set** —
+These five tracks carry the **same public API and the same feature set** —
 only the tracked rusqlite version differs, so moving between them is a
-one-line change in `Cargo.toml`. (`0.1` and `0.4` predate the concurrency
+one-line change in `Cargo.toml`, plus the toolchain: `0.7` needs Rust 1.89,
+which is what rusqlite 0.43 declares. (`0.1` and `0.4` predate the concurrency
 API and are superseded by `0.5`.)
 
-**Take `0.6` unless something else in your graph pins you lower.** The
-WAL-reset bug corrupts a database when two connections on one WAL file
-write or checkpoint at the same instant, which is the arrangement `IslePool`
-and the `wal` preset exist for. It is present in every SQLite from 3.7.0 to
-3.51.2 and fixed in 3.51.3, so every track below `0.6` bundles an affected
-one. Turning `bundled` off moves the question to whichever SQLite your
-system links, and the answer there is the same: 3.51.3 or newer.
+**Take `0.7` unless something else in your graph pins you lower.** Every
+track below it bundles a SQLite affected by
+[RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459)
+(CVE-2026-119375), where opening a database together with a `-wal` file of a
+different page size can return uninitialized memory. It is fixed in 3.54.0.
+
+Below `0.6` there is a second reason. The WAL-reset bug corrupts a database
+when two connections on one WAL file write or checkpoint at the same instant,
+which is the arrangement `IslePool` and the `wal` preset exist for. It is
+present in every SQLite from 3.7.0 to 3.51.2 and fixed in 3.51.3, so every
+track below `0.6` bundles an affected one.
+
+Turning `bundled` off moves the question to whichever SQLite your system
+links: 3.54.0 or newer has both fixes.
 
 ### Feature flags
 

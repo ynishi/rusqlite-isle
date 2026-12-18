@@ -19,6 +19,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.7.0] - 2026-12-18
+
+New track: `rusqlite 0.43` / `libsqlite3-sys 0.40` / SQLite 3.54.1. The
+public API and the feature set are unchanged from 0.6.0, and no source file
+moved. The tracked `rusqlite` version and the MSRV are what differ.
+
+### Security
+
+- **The bundled SQLite is no longer one affected by RUSTSEC-2026-0459**
+  (CVE-2026-119375): opening a database together with a `-wal` file of a
+  different page size could return uninitialized page-cache memory. It is
+  fixed in SQLite 3.54.0; the 0.6 track bundles 3.53.2 and every track below
+  it is older still. Consumers who cannot move should link a system SQLite
+  of 3.54.0 or newer with `default-features = false`.
+
+### Changed
+
+- `rusqlite` dependency from `0.40` to `0.43`.
+- **The MSRV is 1.89**, up from 1.77. `rusqlite` 0.43 declares it.
+
 ## [0.6.0] - 2026-09-10
 
 New track: `rusqlite 0.40` / `libsqlite3-sys 0.38` / SQLite 3.53.2. The
